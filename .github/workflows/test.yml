@@ -1,0 +1,56 @@
+name: shitty tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests on ${{ matrix.awk }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - awk: gawk
+            package: gawk
+          - awk: mawk
+            package: mawk
+          - awk: busybox
+            package: busybox-static
+
+    steps:
+      - name: Check out Picky
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check out Awkward
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: awkward-foundation/awkward
+          ref: 55e0e1407331c6cf0f9afc60a59b7735fc446dcf
+          path: .ci/awkward
+          persist-credentials: false
+
+      - name: Install awk
+        env:
+          AWK_PACKAGE: ${{ matrix.package }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "$AWK_PACKAGE"
+
+      - name: Run tests and type checks
+        env:
+          AWK_IMPLEMENTATION: ${{ matrix.awk }}
+        run: |
+          awk_bin=$(mktemp -d "$RUNNER_TEMP/picky-awk.XXXXXX")
+          ln -s "$(command -v "$AWK_IMPLEMENTATION")" "$awk_bin/awk"
+          export PATH="$awk_bin:$PATH"
+          .ci/awkward/awkward tests/test_picky.awkward
+          .ci/awkward/awkward check picky.awkward tests/test_picky.awkward

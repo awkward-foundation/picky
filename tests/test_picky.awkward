@@ -1,0 +1,146 @@
+import picky;
+
+let User = {
+    id: picky.int(true),
+    name: picky.string(),
+    active: picky.with_default(picky.bool(), true),
+    address: {
+        zip: picky.string(),
+        city: picky.string()
+    },
+    tags: picky.with_default(picky.array(picky.string()), []),
+    note: picky.nullable(picky.string())
+};
+
+let payload = {id: "+42", name: "Peter Parker", address: {zip: "00123", city: "Sample City"}, note: null, extra: "ignored"};
+let user = picky.validate(User, payload);
+
+assert(user.id == 42);
+assert(user.name == "Peter Parker");
+assert(user.active == true);
+assert(user.address.zip == "00123");
+assert(user.note == null);
+assert(!user.has("extra"));
+assert(!payload.has("active"));
+assert(payload.id == "+42");
+user.tags.append("added");
+
+let second = picky.validate(User, payload);
+
+assert(len(second.tags) == 0, "default arrays are independent");
+second.address.city = "changed";
+assert(payload.address.city == "Sample City", "nested objects are copied");
+
+let parsed = picky.parse_json({name: picky.string(), age: picky.int(), score: picky.number()}, "{\"name\":\"Kek\",\"age\":28,\"score\":1.5}");
+
+assert(parsed.age == 28);
+assert(parsed.score == 1.5);
+assert(picky.validate(picky.number(), 1) == 1);
+assert(picky.validate(picky.with_default(picky.int(), 1), 2) == 2);
+assert(picky.validate(picky.int(true), "-0012") == -12);
+assert(format("%.0f", picky.validate(picky.int(true), "9007199254740991")) == "9007199254740991");
+assert(format("%.0f", picky.validate(picky.int(true), "-9007199254740991")) == "-9007199254740991");
+assert(picky.validate(picky.int(true), "0") == 0);
+
+let Lookup = {"has": picky.string(), "keys": picky.int(), "values": picky.bool(), "remove": picky.string()};
+let lookup = picky.validate(Lookup, {has: "yes", keys: 0, values: false, remove: "no"});
+
+assert(lookup.values() == ["yes", 0, false, "no"], "fields named like builtin methods are validated");
+
+let Falsy = {
+    count: picky.with_default(picky.int(), 8),
+    name: picky.with_default(picky.string(), "anon"),
+    enabled: picky.with_default(picky.bool(), true)
+};
+
+let falsy = picky.validate(Falsy, {count: 0, name: "", enabled: false});
+
+assert(falsy.count == 0);
+assert(falsy.name == "");
+assert(falsy.enabled == false);
+
+fn expect_error(action: fn, expected: string) {
+    let caught = false;
+    try {
+        action();
+    } catch (message) {
+        assert(message == expected, f"expected '{expected}', got '{message}'");
+        caught = true;
+    }
+    assert(caught, f"expected error: {expected}");
+}
+
+let Group = {users: picky.array({age: picky.int()})};
+
+expect_error(lambda: picky.validate(Group, {users: [{age: 19}, {age: 42}, {age: "old"}]}), "users[2].age: expected int, got string");
+expect_error(lambda: picky.validate(Group, {users: [{}]}), "users[0].age: field is required");
+expect_error(lambda: picky.validate({note: picky.nullable(picky.string())}, {}), "note: field is required");
+expect_error(lambda: picky.validate(Falsy, {count: null}), "count: expected int, got null");
+expect_error(lambda: picky.validate({"a.b": picky.int()}, {}), "[\"a.b\"]: field is required");
+expect_error(lambda: picky.validate({qty: picky.with_default(picky.int(), "5")}, {}), "qty: expected int, got string");
+expect_error(lambda: picky.validate({qty: picky.array(picky.int())}, {qty: 2}), "qty: expected array, got int");
+expect_error(lambda: picky.validate({}, []), "$: expected object, got array");
+expect_error(lambda: picky.validate("int", 42), "$: expected a schema rule");
+expect_error(lambda: picky.validate(picky.int(true), "123oops"), "$: expected a decimal integer string");
+expect_error(lambda: picky.validate(picky.int(true), " 42"), "$: expected a decimal integer string");
+expect_error(lambda: picky.validate(picky.int(true), ""), "$: expected a decimal integer string");
+expect_error(lambda: picky.validate(picky.int(true), "+"), "$: expected a decimal integer string");
+expect_error(lambda: picky.validate(picky.int(true), "9007199254740992"), "$: integer string is outside the safe range");
+
+let Age = picky.min_value(picky.max_value(picky.int(true), 120), 0);
+assert(picky.validate(Age, "0") == 0);
+assert(picky.validate(Age, 120) == 120);
+expect_error(lambda: picky.validate({age: Age}, {age: "-1"}), "age: expected a number >= 0");
+expect_error(lambda: picky.validate({age: Age}, {age: 121}), "age: expected a number <= 120");
+expect_error(lambda: picky.validate({age: Age}, {age: true}), "age: expected int, got bool");
+assert(picky.validate(picky.min_value(picky.number(), 0.5), 0.5) == 0.5);
+
+let Code = picky.length(picky.string(), 2, 4);
+assert(picky.validate(Code, "ab") == "ab");
+assert(picky.validate(Code, "abcd") == "abcd");
+expect_error(lambda: picky.validate(Code, "a"), "$: expected length 2 through 4");
+expect_error(lambda: picky.validate(Code, "abcde"), "$: expected length 2 through 4");
+
+let Tags = picky.length(picky.array(picky.string()), 1);
+
+assert(picky.validate(Tags, ["a"]) == ["a"]);
+
+expect_error(lambda: picky.validate({tags: Tags}, {tags: []}), "tags: expected length >= 1");
+assert(picky.validate(picky.length(picky.string(), 0, 0), "") == "");
+expect_error(lambda: picky.validate(picky.length(picky.string(), 0, 0), "x"), "$: expected length 0 through 0");
+expect_error(lambda: picky.length(picky.string(), 2, 1), "length maximum must be at least its minimum");
+
+let State = picky.one_of(picky.string(), ["open", "closed"]);
+assert(picky.validate(State, "open") == "open");
+expect_error(lambda: picky.validate({state: State}, {state: "draft"}), "state: expected one of [\"open\",\"closed\"]");
+
+let Count = picky.one_of(picky.int(true), [1, 2]);
+assert(picky.validate(Count, "1") == 1);
+
+let Flag = picky.one_of(picky.nullable(picky.bool()), [false, null]);
+
+assert(picky.validate(Flag, false) == false);
+assert(picky.validate(Flag, null) == null);
+
+expect_error(lambda: picky.validate(Flag, true), "$: expected one of [false,null]");
+expect_error(lambda: picky.one_of({}, [{}]), "one_of choices must be strings, numbers, booleans, or null");
+
+let Even = picky.refine(picky.int(true), lambda n: n % 2 == 0, "expected an even number");
+assert(picky.validate(Even, "12") == 12);
+expect_error(lambda: picky.validate({items: picky.array(Even)}, {items: [2, 3]}), "items[1]: expected an even number");
+expect_error(lambda: picky.validate({count: Even}, {}), "count: field is required");
+let WrongPredicate = picky.refine(picky.string(), lambda name: 1, "bad");
+expect_error(lambda: picky.validate({name: WrongPredicate}, {name: "Peter"}), "name: refine predicate must return a bool");
+
+let Ordered = picky.refine({start: picky.int(), end: picky.int()}, lambda dates: dates.end >= dates.start, "end must be at least start");
+assert(picky.validate(Ordered, {start: 2, end: 2}).end == 2);
+expect_error(lambda: picky.validate({period: Ordered}, {period: {start: 5, end: 1}}), "period: end must be at least start");
+
+let DefaultBefore = {score: picky.min_value(picky.with_default(picky.int(), 5), 1)};
+let DefaultAfter = {score: picky.with_default(picky.min_value(picky.int(), 1), 5)};
+assert(picky.validate(DefaultBefore, {}).score == 5);
+assert(picky.validate(DefaultAfter, {}).score == 5);
+let BadDefault = {score: picky.min_value(picky.with_default(picky.int(), 0), 1)};
+expect_error(lambda: picky.validate(BadDefault, {}), "score: expected a number >= 1");
+
+print("Picky tests passed");

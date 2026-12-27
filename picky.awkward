@@ -1,0 +1,243 @@
+import json;
+
+struct _SchemaRule {
+    kind: string;
+    argument;
+    fallback;
+    predicate;
+    message;
+}
+
+fn string(): _SchemaRule {
+    return new _SchemaRule{kind="string"};
+}
+
+fn int(coerce: bool = false): _SchemaRule {
+    return new _SchemaRule{kind="int", argument=coerce};
+}
+
+fn number(): _SchemaRule {
+    return new _SchemaRule{kind="number"};
+}
+
+fn bool(): _SchemaRule {
+    return new _SchemaRule{kind="bool"};
+}
+
+fn array(item): _SchemaRule {
+    return new _SchemaRule{kind="array", argument=item};
+}
+
+fn nullable(rule): _SchemaRule {
+    return new _SchemaRule{kind="nullable", argument=rule};
+}
+
+fn with_default(rule, fallback): _SchemaRule {
+    return new _SchemaRule{kind="default", argument=rule, fallback=fallback};
+}
+
+fn refine(rule, predicate: fn, message: string): _SchemaRule {
+    return new _SchemaRule{kind="refine", argument=rule, predicate=predicate, message=message};
+}
+
+fn min_value(rule, limit): _SchemaRule {
+    if (!_is_number(limit)) {
+        throw "min_value requires a numeric limit";
+    }
+    return refine(rule, lambda value: _is_number(value) && value >= limit, f"expected a number >= {limit}");
+}
+
+fn max_value(rule, limit): _SchemaRule {
+    if (!_is_number(limit)) {
+        throw "max_value requires a numeric limit";
+    }
+    return refine(rule, lambda value: _is_number(value) && value <= limit, f"expected a number <= {limit}");
+}
+
+fn length(rule, minimum: int = 0, maximum: ?int = null): _SchemaRule {
+    if (minimum < 0) {
+        throw "length minimum must be nonnegative";
+    }
+    if (maximum != null) {
+        if (maximum < minimum) {
+            throw "length maximum must be at least its minimum";
+        }
+        return refine(rule, lambda value: _length_matches(value, minimum, maximum), f"expected length {minimum} through {maximum}");
+    }
+    return refine(rule, lambda value: _length_matches(value, minimum, maximum), f"expected length >= {minimum}");
+}
+
+fn one_of(rule, choices: array): _SchemaRule {
+    let scalar_types = ["string", "int", "float", "bool", "null"];
+    for (let i in choices) {
+        if (!scalar_types.contains(type(choices[i]))) {
+            throw "one_of choices must be strings, numbers, booleans, or null";
+        }
+    }
+    let allowed = choices.slice(0);
+    return refine(rule, lambda value: allowed.contains(value), f"expected one of {json.stringify(allowed)}");
+}
+
+fn validate(rule, value) {
+    return _validate(rule, value, "");
+}
+
+fn parse_json(rule, text: string) {
+    return validate(rule, json.parse(text));
+}
+
+fn _validate(rule, value, path: string, present: bool = true) {
+    let rule_type = type(rule);
+    if (!present) {
+        if (rule_type != "struct") {
+            _fail(path, "field is required");
+        }
+        if (rule.kind != "default" && rule.kind != "refine") {
+            _fail(path, "field is required");
+        }
+    }
+    if (rule_type == "object") {
+        return _validate_fields(rule, value, path);
+    }
+    if (rule_type != "struct") {
+        _fail(path, "expected a schema rule");
+    }
+
+    let kind = rule.kind;
+    let actual = type(value);
+    if (kind == "default") {
+        if (!present) {
+            return _validate(rule.argument, rule.fallback, path);
+        }
+        return _validate(rule.argument, value, path);
+    }
+    if (kind == "refine") {
+        let checked = _validate(rule.argument, value, path, present);
+        let result = rule.predicate(checked);
+        if (type(result) != "bool") {
+            _fail(path, "refine predicate must return a bool");
+        }
+        if (!result) {
+            _fail(path, rule.message);
+        }
+        return checked;
+    }
+    if (kind == "nullable") {
+        if (actual == "null") {
+            return value;
+        }
+        return _validate(rule.argument, value, path);
+    }
+    if (kind == "array") {
+        if (actual != "array") {
+            _fail(path, f"expected array, got {actual}");
+        }
+        let result: array = [];
+        for (let i in value) {
+            result.append(_validate(rule.argument, value[i], f"{path}[{i}]"));
+        }
+        return result;
+    }
+    if (kind == "int" && actual == "string" && rule.argument) {
+        return _parse_integer(value, path);
+    }
+    if (kind == actual || (kind == "number" && (actual == "int" || actual == "float"))) {
+        return value;
+    }
+    _fail(path, f"expected {kind}, got {actual}");
+}
+
+fn _validate_fields(rules, value, path: string) {
+    let actual = type(value);
+    if (actual != "object") {
+        _fail(path, f"expected object, got {actual}");
+    }
+
+    let names = rules.keys();
+    let field_rules = rules.values();
+    let keys = value.keys();
+    let values = value.values();
+    let result = {};
+    for (let i in names) {
+        let key = names[i];
+        let field_path = _field_path(path, key);
+        let rule = field_rules[i];
+        let index = keys.index_of(key);
+        if (index >= 0) {
+            result[key] = _validate(rule, values[index], field_path);
+        } else {
+            result[key] = _validate(rule, null, field_path, false);
+        }
+    }
+    return result;
+}
+
+fn _is_number(value): bool {
+    let actual = type(value);
+    return actual == "int" || actual == "float";
+}
+
+fn _length_matches(value, minimum: int, maximum: ?int): bool {
+    let actual = type(value);
+    if (actual != "string" && actual != "array") {
+        return false;
+    }
+    let size = len(value);
+    return size >= minimum && (maximum == null || size <= maximum);
+}
+
+fn _field_path(path: string, key: string): string {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+    let size = len(key);
+    if (size == 0 || !letters.contains(key.slice(0, 1))) {
+        return path + "[" + json.stringify(key) + "]";
+    }
+    let allowed = letters + "0123456789";
+    let i = 1;
+    while (i < size) {
+        if (!allowed.contains(key[i])) {
+            return path + "[" + json.stringify(key) + "]";
+        }
+        i = i + 1;
+    }
+    if (path == "") {
+        return key;
+    }
+    return path + "." + key;
+}
+
+fn _parse_integer(text: string, path: string): int {
+    let sign = text.slice(0, 1);
+    let i = 0;
+    if (sign == "+" || sign == "-") {
+        i = 1;
+    }
+    let size = len(text);
+    if (i == size) {
+        _fail(path, "expected a decimal integer string");
+    }
+
+    let result: int = 0;
+    while (i < size) {
+        let digit = "0123456789".index_of(text[i]);
+        if (digit < 0) {
+            _fail(path, "expected a decimal integer string");
+        }
+        result = result * 10 + digit;
+        if (result > 9007199254740991) {
+            _fail(path, "integer string is outside the safe range");
+        }
+        i = i + 1;
+    }
+    if (sign == "-") {
+        return -result;
+    }
+    return result;
+}
+
+fn _fail(path: string, message: string) {
+    if (path == "") {
+        throw "$: " + message;
+    }
+    throw path + ": " + message;
+}
